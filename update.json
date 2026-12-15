@@ -1,0 +1,11 @@
+{
+  "version": "1.0.0",
+  "package": "dist/ymlk-promotions-1.0.0.zip",
+  "description": "Seasonal sale campaigns without touching page builders: top bar, homepage promo hero, on-sale products row and countdown banners, switched on and off from one screen. Never changes prices.",
+  "homepage": "https://ymlktechnologies.com",
+  "requires": "6.0",
+  "tested": "7.1",
+  "requires_php": "7.4",
+  "released": "2026-12-15",
+  "changelog": "<h4>1.0.0</h4><ul><li>First release: campaigns with text, dates, hero image and colour; Off / Preview / On; top bar, homepage hero, on-sale row, page and shop banners with countdowns.</li></ul>"
+}
