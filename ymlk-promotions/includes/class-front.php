@@ -5,6 +5,7 @@
  * Places:
  * - Top bar: every page (wp_body_open).
  * - Homepage: the promo hero replaces the page's first section; the on-sale products row follows it.
+ * (Done on the finished page HTML, so it works even when Elementor serves cached sections.)
  * - Other pages: a countdown banner right after the page's first section (the hero).
  * - Shop and product category pages: the countdown banner above the products.
  * Checkout, My Account and single product pages only get the top bar.
@@ -17,7 +18,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 final class YMLK_Promo_Front {
 
 	private static $first_done  = false;
-	private static $buffering   = false;
 	private static $shop_done   = false;
 
 	public static function init() {
@@ -34,10 +34,7 @@ final class YMLK_Promo_Front {
 		if ( ! empty( $c['show_topbar'] ) ) {
 			add_action( 'wp_body_open', array( __CLASS__, 'topbar' ), 5 );
 		}
-		foreach ( array( 'container', 'section' ) as $type ) {
-			add_action( 'elementor/frontend/' . $type . '/before_render', array( __CLASS__, 'before_first' ) );
-			add_action( 'elementor/frontend/' . $type . '/after_render', array( __CLASS__, 'after_first' ) );
-		}
+		add_filter( 'elementor/frontend/the_content', array( __CLASS__, 'elementor_content' ), 20 );
 		if ( ! empty( $c['show_shop'] ) && self::is_shop_view() ) {
 			if ( defined( 'ASTRA_THEME_VERSION' ) ) {
 				add_action( 'astra_content_before', array( __CLASS__, 'shop_banner' ), 20 );
@@ -81,56 +78,91 @@ final class YMLK_Promo_Front {
 		return is_page();
 	}
 
-	/** Is this element the first top-level section of the page being viewed? */
-	private static function is_first_of_page( $element ) {
-		if ( self::$first_done || $element->get_data( 'isInner' ) ) {
-			return false;
+	/**
+	 * Top-level element ids of an Elementor page, in order, skipping sections hidden on every device.
+	 */
+	private static function top_ids( $post_id ) {
+		$data = json_decode( (string) get_post_meta( $post_id, '_elementor_data', true ), true );
+		$ids  = array();
+		foreach ( (array) $data as $el ) {
+			if ( empty( $el['id'] ) ) {
+				continue;
+			}
+			$s = isset( $el['settings'] ) ? $el['settings'] : array();
+			if ( ! empty( $s['hide_desktop'] ) && ! empty( $s['hide_tablet'] ) && ! empty( $s['hide_mobile'] ) ) {
+				continue;
+			}
+			$ids[] = $el['id'];
 		}
-		if ( ! class_exists( '\Elementor\Plugin' ) ) {
-			return false;
-		}
-		$doc = \Elementor\Plugin::$instance->documents->get_current();
-		if ( ! $doc || (int) $doc->get_main_id() !== (int) get_queried_object_id() ) {
-			return false;
-		}
-		// Only containers/sections placed directly in the page (no parent).
-		return ! $element->get_parent();
+		return $ids;
 	}
 
-	public static function before_first( $element ) {
-		if ( ! self::is_first_of_page( $element ) ) {
-			return;
+	/** Position where the element with this id starts in the HTML (its opening tag), or false. */
+	private static function tag_pos( $html, $id ) {
+		$at = strpos( $html, 'data-id="' . $id . '"' );
+		if ( false === $at ) {
+			return false;
 		}
-		$c = YMLK_Promo_Campaigns::active();
-		if ( is_front_page() && ! empty( $c['show_hero'] ) ) {
-			self::$buffering = true;
-			ob_start(); // The normal hero is swapped for the promo hero while the campaign is on.
-		}
+		$open = strrpos( substr( $html, 0, $at ), '<' );
+		return false === $open ? false : $open;
 	}
 
-	public static function after_first( $element ) {
-		if ( self::$first_done ) {
-			return;
+	/**
+	 * Works on the finished HTML of the page being viewed (so it also works when Elementor serves
+	 * cached sections): swaps the first section for the promo hero on the homepage, or adds the
+	 * banner right after it on other pages.
+	 */
+	public static function elementor_content( $html ) {
+		if ( self::$first_done || ! is_singular() ) {
+			return $html;
 		}
-		if ( ! self::$buffering && ! self::is_first_of_page( $element ) ) {
-			return;
+		$post_id = (int) get_queried_object_id();
+		if ( ! preg_match( '/data-elementor-id="(\d+)"/', $html, $m ) || (int) $m[1] !== $post_id ) {
+			return $html; // Header, footer or another template, not the page itself.
+		}
+		$c     = YMLK_Promo_Campaigns::active();
+		$front = is_front_page();
+		if ( ! $front && ! ( ! empty( $c['show_pages'] ) && self::is_banner_page() ) ) {
+			return $html;
+		}
+		// Find the first top-level section shown on the page and the one after it.
+		$ids   = self::top_ids( $post_id );
+		$first = false;
+		$next  = false;
+		foreach ( $ids as $i => $id ) {
+			$pos = self::tag_pos( $html, $id );
+			if ( false === $pos ) {
+				continue;
+			}
+			if ( false === $first ) {
+				$first = $pos;
+				continue;
+			}
+			$next = $pos;
+			break;
+		}
+		if ( false === $first ) {
+			return $html;
+		}
+		if ( false === $next ) {
+			// Only one section: insert before the page wrapper closes.
+			$next = strrpos( $html, '</div>' );
+			if ( false === $next || $next < $first ) {
+				return $html;
+			}
 		}
 		self::$first_done = true;
-		$c                = YMLK_Promo_Campaigns::active();
-		if ( self::$buffering ) {
-			self::$buffering = false;
-			ob_end_clean();
-			echo self::hero( $c ); // phpcs:ignore WordPress.Security.EscapeOutput
-		}
-		if ( is_front_page() ) {
+		if ( $front ) {
+			$add = '';
 			if ( ! empty( $c['show_flash'] ) ) {
-				echo self::flash( $c ); // phpcs:ignore WordPress.Security.EscapeOutput
+				$add = self::flash( $c );
 			}
-			return;
+			if ( ! empty( $c['show_hero'] ) ) {
+				return substr( $html, 0, $first ) . self::hero( $c ) . $add . substr( $html, $next );
+			}
+			return substr( $html, 0, $next ) . $add . substr( $html, $next );
 		}
-		if ( ! empty( $c['show_pages'] ) && self::is_banner_page() ) {
-			echo self::banner( $c ); // phpcs:ignore WordPress.Security.EscapeOutput
-		}
+		return substr( $html, 0, $next ) . self::banner( $c ) . substr( $html, $next );
 	}
 
 	public static function shop_banner() {
